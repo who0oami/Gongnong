@@ -1,12 +1,57 @@
-# 프로젝트 소개 — 공농 (Gongnong)
+# 공농 · KSL-TUBE
 
-> AI 기반 YouTube 한국수어 영상 변환 서비스
+**보고 싶은 유튜브 영상에 수어 통역이 없다면?** 링크를 입력하면 원본 영상과 한국수어 아바타를 같은 시점에 재생하는 플레이어를 만들었습니다.
 
-YouTube URL을 입력하면 영상의 자막·음성을 분석해 한국수어(KSL) Gloss로 변환하고, 수어 Avatar 클립을 원본 타이밍에 맞춰 합성하는 콘텐츠 접근성 프로젝트입니다.
+**2026.08–09 · 4인 팀 · 유지현 [@who0oami](https://github.com/who0oami) · 팀장**
 
-## 작업 소개
+[서비스](https://ksl-tube-frontend.vercel.app) · [화면과 프로젝트 회고](https://who0oami.github.io/projects.html#gongnong) · [손 모양 보정 실험](experiments/consonants_knn_jihyeon_v1/) · [실행 및 검증](#실행-및-검증)
 
-AI·3D Avatar 연구부터 KSL Gloss 변환 실험, Frontend·Backend 배포, 영상 변환 성능 개선까지 담당했습니다. 개발 환경의 기능을 실제 서비스로 연결하면서 발생한 자막 수집, AWS 인증, 영상 합성 성능, 결과 파일 보존 문제를 해결하고 전체 변환 과정을 검증했습니다.
+## 왜 첫 화면을 두 가지로 만들었나
+
+팀 설문에서 응답자의 73%가 자막만으로 표정과 맥락을 이해하기 어렵다고 답했습니다. 복지관 담당자와 통화하면서 글보다 수어가 편한 어르신이 많다는 이야기도 들었습니다. 영상에 수어가 있어도 첫 화면에서 원하는 영상을 찾기 어렵다면 재생까지 이어지기 어렵다고 봤습니다.
+
+저는 **사용자가 기본 화면과 쉬운 화면 중 하나를 선택하는 방식**을 제안했습니다. 팀은 기본 화면에 최근 기록과 그룹을 보여주고, 쉬운 화면에서는 최근 시청 영상·저장한 영상·설정으로 가는 큰 버튼을 앞에 배치했습니다. 가입 후에도 선택을 바꿀 수 있습니다.
+
+## 제가 맡은 일
+
+| 문제 | 제가 내린 판단과 구현 | 확인한 결과 |
+| --- | --- | --- |
+| 손 모양이 비슷해도 손끝이 다른 곳을 가리킴 | KNN 후보를 적용하기 전에 관절별 방향을 비교하고 오차가 커지는 교체를 제한했습니다. | 자음 18종에서 평균 방향 오차 29.13° → 20.69° |
+| 문장에서 숫자나 부정이 빠지면 의미가 달라짐 | 로컬 Qwen의 출력을 원문과 대조하고 문제가 있는 문장만 재생성했습니다. 검증이 어려운 표현은 자막으로 남겼습니다. | [모델 비교](experiments/local_llm_validation/) 후 배포 기본값은 Gemini로 유지 |
+| 짧은 영상도 변환에 오래 걸림 | 클립 정보 조회를 줄이고 규격이 같은 클립은 재인코딩 없이 이어 붙였습니다. | Render에서 같은 약 3분 영상의 변환 시간 약 33분 → 8분 27초 |
+| 재배포 후 완성된 영상이 사라짐 | 결과 파일을 S3에 저장하고 재생 요청마다 서명된 URL을 발급하도록 연결했습니다. | [결과 저장 코드](backend/services/result_storage.py)에서 업로드와 재생 경로 분리 |
+
+## 손 모양을 고쳤는데 방향 오차가 더 커졌다
+
+![같은 수어 동작에 손 모양 보정을 적용한 결과 비교](https://who0oami.github.io/assets/case-study/gongnong-hand-poses.webp)
+
+| 동일한 자음 18종에 적용한 방식 | 손가락 방향 평균 오차 |
+| --- | ---: |
+| 원본 키포인트 | 27.98° |
+| 가까운 손 자세로 교체한 KNN | 29.13° |
+| 방향 검사를 추가한 KNN | **20.69°** |
+
+단순 KNN은 원본보다 오차가 커졌습니다. 그래서 자세가 자연스러워 보이는지만 보던 평가에 손가락 방향을 추가했습니다. 이 수치는 자음 클립의 기하학적 오차입니다. 문장의 수어 표현이 정확한지는 별도 사용자 검토가 필요합니다. [실험 과정](https://who0oami.github.io/posts/knn-hand-correction.html)
+
+## 영상 한 편이 재생되기까지
+
+```mermaid
+flowchart TD
+    UI["React 플레이어 · 영상 링크 입력"] --> API["FastAPI · 변환 작업 생성"]
+    API --> T["자막 수집 또는 음성 전사"]
+    T --> G["한국어 문장을 수어 단위인 Gloss로 변환"]
+    G --> M{"사용 가능한 동작이 있는가?"}
+    M -->|있음| C["S3에서 단어·문장 클립 조회"]
+    M -->|없음| S["원문 자막 유지"]
+    C --> V["타임라인 구성과 FFmpeg 합성"]
+    S --> V
+    V --> R["결과 MP4 저장과 서명 URL 발급"]
+    R --> P["원본과 수어 영상 동기 재생"]
+```
+
+[모델 선택](backend/services/llm_gloss_service.py) · [영상 합성](backend/services/video_merger.py) · [결과 보관](backend/services/result_storage.py)
+
+아바타 보정과 신규 자음 제작은 클립을 미리 준비하는 작업입니다. 사용자가 영상 링크를 넣을 때는 준비된 클립을 찾아 시간에 맞게 배치합니다.
 
 ## AI · 3D Avatar
 
@@ -217,6 +262,8 @@ Gongnong/
 
 ## 실행 및 검증
 
+서버와 프런트엔드는 각각 저장소 루트에서 시작합니다. 아래는 프로젝트 실행 절차입니다. 전체 변환에는 별도 클립과 외부 서비스 설정이 필요합니다.
+
 환경변수는 [.env.example](.env.example)과 [frontend/.env.example](frontend/.env.example)에 정리되어 있습니다.
 
 ~~~bash
@@ -224,7 +271,7 @@ Gongnong/
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-cp .env.example .env
+cp -n .env.example .env
 alembic upgrade head
 cd backend
 uvicorn main:app --reload
@@ -233,7 +280,7 @@ uvicorn main:app --reload
 ~~~bash
 # Frontend
 cd frontend
-cp .env.example .env.local
+cp -n .env.example .env.local
 npm install
 npm run dev
 ~~~
